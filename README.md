@@ -44,7 +44,7 @@ Set passwords, tokens and webhook URLs to **Masked** and clear **Expand variable
 | `NOTIFY_SMTP_PASSWORD` | | |
 | `NOTIFY_SMTP_FROM` | the user | the sender, for example `CI <ci@example.com>` |
 
-The connection is always encrypted and the certificate is always checked. For a private certificate authority, set `SSL_CERT_FILE` to a [file variable](https://docs.gitlab.com/ci/variables/#use-file-type-cicd-variables) with its certificate.
+The connection is always encrypted and the certificate is always checked. For a private certificate authority, set `SSL_CERT_FILE` to a [file variable](https://docs.gitlab.com/ci/variables/#use-file-type-cicd-variables) with its certificate. The public authorities stay trusted. If your GitLab itself uses a private authority, and the runner knows it, the job uses that one without any setting.
 
 ### Slack
 
