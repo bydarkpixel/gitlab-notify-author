@@ -4,7 +4,15 @@ import unittest
 from tests.fakes import FakeHttp, FakeSmtp, make_certificates
 from tests.job import run_job
 
-SECRETS = ['smtp-secret', 'xoxb-secret', 'hook-secret', 'job-secret', 'read-secret', 'wrong-password']
+SECRETS = [
+    'expanded-secret',
+    'smtp-secret',
+    'xoxb-secret',
+    'hook-secret',
+    'job-secret',
+    'read-secret',
+    'wrong-password',
+]
 DOMAINS = {'allowed_domains': 'example.com'}
 
 
@@ -26,6 +34,18 @@ class JobTestCase(unittest.TestCase):
         self.http.route('/api/chat.postMessage', {'ok': True})
         self.http.route('/slack/hook-secret', 'ok')
         self.http.route('/teams/hook-secret', '', status=202)
+        self.commit()
+
+    def commit(self, title='Add the basket', name='Jane Doe', email='jane@example.com', sha='a1b2c3d4e5f6'):
+        answer = {'title': title, 'author_name': name, 'author_email': email}
+        self.http.route('/api/v4/projects/7/repository/commits/' + sha, answer)
+
+    def sent(self):
+        """The requests to Slack and Teams, without those to GitLab."""
+        return [request for request in self.http.requests if not request['path'].startswith('/api/v4/')]
+
+    def sent_paths(self):
+        return [request['path'] for request in self.sent()]
 
     def smtp_server(self, mode='starttls'):
         server = FakeSmtp(certificate, key, mode)
@@ -43,8 +63,11 @@ class JobTestCase(unittest.TestCase):
             'CI_JOB_TOKEN': 'job-secret',
             'CI_COMMIT_SHA': 'a1b2c3d4e5f6',
             'CI_COMMIT_REF_NAME': 'main',
-            'CI_COMMIT_TITLE': 'Add the basket',
-            'CI_COMMIT_AUTHOR': 'Jane Doe <jane@example.com>',
+            'CI_COMMIT_REF_SLUG': 'main',
+            # The runner has replaced "$NAME" in these texts: they must never be used.
+            'CI_COMMIT_TITLE': 'Remove expanded-secret',
+            'CI_COMMIT_AUTHOR': 'expanded-secret <expanded-secret@example.com>',
+            'CI_MERGE_REQUEST_TITLE': 'Remove expanded-secret',
             'GITLAB_USER_EMAIL': 'bot@example.com',
         }
         variables.update(overrides)
@@ -137,22 +160,22 @@ class EmailTest(JobTestCase):
 
     def test_does_not_write_to_other_people(self):
         cases = {
-            'Eve <eve@attacker.test>': 'is not in allowed_domains',
-            'Eve <eve@example.com.attacker.test>': 'is not in allowed_domains',
-            'Eve <eve@notexample.com>': 'is not in allowed_domains',
-            'Eve <eve%attacker.test@example.com>': 'no usable author address',
-            'Eve <jane@example.com,eve@attacker.test>': 'no usable author address',
-            'Eve <jane@example.com\r\nBcc: eve@attacker.test>': 'no usable author address',
-            'Eve': 'no usable author address',
-            'Eve <noreply@example.com>': 'is a noreply address',
-            'Eve <12-eve@users.noreply.example.com>': 'is a noreply address',
+            'eve@attacker.test': 'is not in allowed_domains',
+            'eve@example.com.attacker.test': 'is not in allowed_domains',
+            'eve@notexample.com': 'is not in allowed_domains',
+            'eve%attacker.test@example.com': 'no usable author address',
+            'jane@example.com,eve@attacker.test': 'no usable author address',
+            'jane@example.com\r\nBcc: eve@attacker.test': 'no usable author address',
+            '': 'no usable author address',
+            'noreply@example.com': 'is a noreply address',
+            '12-eve@users.noreply.example.com': 'is a noreply address',
         }
         server = self.smtp_server()
-        for author, reason in cases.items():
-            with self.subTest(author=author):
-                variables = self.email_variables(server, CI_COMMIT_AUTHOR=author)
+        for address, reason in cases.items():
+            with self.subTest(address=address):
+                self.commit(name='Eve', email=address)
 
-                code, output = self.run_job(variables)
+                code, output = self.run_job(self.email_variables(server))
 
                 self.assertEqual(code, 0, output)
                 self.assertIn(reason, output)
@@ -169,14 +192,12 @@ class EmailTest(JobTestCase):
 
     def test_text_from_the_commit_cannot_add_headers(self):
         server = self.smtp_server()
-        variables = self.email_variables(
-            server,
-            CI_COMMIT_REF_NAME='main\r\nBcc: eve@attacker.test',
-            CI_COMMIT_TITLE='Fix\r\n.\r\nRCPT TO:<eve@attacker.test>\u202e',
-            CI_COMMIT_AUTHOR='Eve\r\nBcc: eve@attacker.test <jane@example.com>',
+        self.commit(
+            title='Fix\r\n.\r\nRCPT TO:<eve@attacker.test>\u202e',
+            name='Eve\r\nBcc: eve@attacker.test',
         )
 
-        code, output = self.run_job(variables)
+        code, output = self.run_job(self.email_variables(server))
 
         self.assertEqual(code, 0, output)
         [message] = server.messages
@@ -209,7 +230,7 @@ class SlackTest(JobTestCase):
 
         self.assertEqual(code, 0, output)
         self.assertIn('Slack direct message sent to jane@example.com', output)
-        lookup, post = self.http.requests
+        lookup, post = self.sent()
         self.assertEqual(lookup['query'], {'email': ['jane@example.com']})
         self.assertEqual(lookup['headers']['authorization'], 'Bearer xoxb-secret')
         self.assertEqual((post['path'], post['body']['channel']), ('/api/chat.postMessage', 'U123'))
@@ -218,17 +239,17 @@ class SlackTest(JobTestCase):
         self.assertIn('Commit: Add the basket (a1b2c3d4)', post['body']['text'])
 
     def test_markup_and_mass_mentions_are_neutralised(self):
+        self.commit(title='<!channel> @everyone <https://attacker.test|click> & more', name='@channel')
         variables = self.variables(
             NOTIFY_SLACK_WEBHOOK_URL=self.http.url + '/slack/hook-secret',
-            CI_COMMIT_TITLE='<!channel> @everyone <https://attacker.test|click> & more',
             CI_COMMIT_REF_NAME='<!here>',
-            CI_COMMIT_AUTHOR='@channel <jane@example.com>',
+            CI_COMMIT_REF_SLUG='here',
         )
 
         code, output = self.run_job(variables)
 
         self.assertEqual(code, 0, output)
-        text = self.http.requests[0]['body']['text']
+        text = self.sent()[0]['body']['text']
         self.assertNotIn('<', text)
         self.assertNotIn('>', text)
         for mention in ('@everyone', '@channel', '!here>'):
@@ -250,17 +271,16 @@ class SlackTest(JobTestCase):
 
                 self.assertEqual(code, code_expected, output)
                 self.assertIn(reason, output)
-                self.assertEqual(self.http.paths(), ['/api/users.lookupByEmail', '/slack/hook-secret'])
+                self.assertEqual(self.sent_paths(), ['/api/users.lookupByEmail', '/slack/hook-secret'])
 
     def test_other_domains_get_no_direct_message(self):
-        variables = self.slack_variables(
-            NOTIFY_SLACK_WEBHOOK_URL=self.http.url + '/slack/hook-secret', CI_COMMIT_AUTHOR='Eve <eve@attacker.test>'
-        )
+        self.commit(name='Eve', email='eve@attacker.test')
+        variables = self.slack_variables(NOTIFY_SLACK_WEBHOOK_URL=self.http.url + '/slack/hook-secret')
 
         code, output = self.run_job(variables)
 
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.http.paths(), ['/slack/hook-secret'])
+        self.assertEqual(self.sent_paths(), ['/slack/hook-secret'])
 
 
 class TeamsTest(JobTestCase):
@@ -277,7 +297,9 @@ class TeamsTest(JobTestCase):
         return body['attachments'][0]['content']
 
     def test_posts_a_card_that_shows_repository_text_as_it_is(self):
-        card = self.card(CI_COMMIT_TITLE='[click](https://attacker.test) @everyone <at>boss</at>')
+        self.commit(title='[click](https://attacker.test) @everyone <at>boss</at>')
+
+        card = self.card()
 
         runs = [block['inlines'][0]['text'] for block in card['body'] if block['type'] == 'RichTextBlock']
         self.assertIn('Commit: [click](https://attacker.test) @\u200beveryone <at>boss</at> (a1b2c3d4)', runs)
@@ -294,7 +316,8 @@ class TeamsTest(JobTestCase):
         self.assertEqual(entity['mentioned']['id'], 'jane@example.com')
         self.assertEqual(entity['text'], card['body'][1]['text'])
 
-        self.assertNotIn('msteams', self.card(inputs, CI_COMMIT_AUTHOR='Eve <eve@attacker.test>'))
+        self.commit(name='Eve', email='eve@attacker.test')
+        self.assertNotIn('msteams', self.card(inputs))
 
 
 class CommitAndJobsTest(JobTestCase):
@@ -305,18 +328,14 @@ class CommitAndJobsTest(JobTestCase):
         return str(self.http.requests[-1]['body'])
 
     def test_takes_the_author_of_the_source_branch_in_a_merged_results_pipeline(self):
-        self.http.route(
-            '/api/v4/projects/7/repository/commits/feedc0de99',
-            {'title': 'Real change', 'author_name': 'Real Author', 'author_email': 'real@example.com'},
-        )
+        self.commit('Real change', 'Real Author', 'real@example.com', sha='feedc0de99')
         server = self.smtp_server()
         variables = self.email_variables(
             server,
             CI_MERGE_REQUEST_EVENT_TYPE='merged_result',
             CI_MERGE_REQUEST_SOURCE_BRANCH_SHA='feedc0de99',
-            CI_MERGE_REQUEST_SOURCE_BRANCH_NAME='basket',
-            CI_COMMIT_REF_NAME='refs/merge-requests/1/merge',
-            CI_COMMIT_AUTHOR='Merger <merger@example.com>',
+            CI_COMMIT_REF_NAME='basket',
+            CI_COMMIT_REF_SLUG='basket',
         )
 
         code, output = self.run_job(variables)
@@ -337,8 +356,63 @@ class CommitAndJobsTest(JobTestCase):
         code, output = self.run_job(variables)
 
         self.assertEqual(code, 1, output)
-        self.assertIn('cannot read the author of the merge request commit: HTTP status 404', output)
+        self.assertIn('cannot read the commit, so its author is unknown: HTTP status 404', output)
         self.assertEqual(server.messages, [])
+
+    def test_never_sends_a_text_in_which_the_runner_replaced_a_variable(self):
+        self.commit(title='Remove $DEPLOY_KEY', name='$DEPLOY_KEY')
+        for name, slug in (
+            ('fix-expanded-secret', 'fix-deploy-key'),
+            ('fix-', 'fix-deploy-key'),
+            ('a' * 63 + 'expanded-secret', 'a' * 63),
+        ):
+            with self.subTest(name=name):
+                self.run_job(self.teams(CI_COMMIT_REF_NAME=name, CI_COMMIT_REF_SLUG=slug))
+
+                self.assertNotIn('expanded-secret', self.sent_text())
+                self.assertIn('Commit: Remove $DEPLOY_KEY (a1b2c3d4)', self.sent_text())
+                self.assertIn('Branch: ' + slug + "'", self.sent_text())
+
+    def test_sends_no_commit_text_when_the_commit_cannot_be_read(self):
+        self.http.route('/api/v4/projects/7/repository/commits/a1b2c3d4e5f6', {}, status=404)
+
+        code, output = self.run_job(self.teams())
+
+        self.assertEqual(code, 1, output)
+        self.assertIn('GitLab before 18.4 needs NOTIFY_GITLAB_TOKEN', output)
+        self.assertNotIn('expanded-secret', self.sent_text())
+        self.assertIn("Commit: a1b2c3d4'", self.sent_text())
+        self.assertIn("Author: unknown'", self.sent_text())
+
+    def test_shows_a_branch_name_with_other_characters(self):
+        for name, slug in (('Feature/Basket_2', 'feature-basket-2'), ('-košík-', 'ko--k')):
+            with self.subTest(name=name):
+                self.run_job(self.teams(CI_COMMIT_REF_NAME=name, CI_COMMIT_REF_SLUG=slug))
+
+                self.assertIn('Branch: ' + name + "'", self.sent_text())
+
+    def test_reads_the_commit_with_the_other_token_on_an_old_gitlab(self):
+        server = self.smtp_server()
+        self.http.refuse_job_token = True
+
+        code, output = self.run_job(self.email_variables(server, NOTIFY_GITLAB_TOKEN='read-secret'))
+
+        self.assertIn('e-mail sent to jane@example.com', output)
+        self.assertNotIn('cannot read the commit', output)
+
+    def test_trusts_the_private_authority_of_gitlab(self):
+        gitlab = FakeHttp(certificate, key)
+        self.addCleanup(gitlab.close)
+        gitlab.routes = self.http.routes
+        variables = self.teams(CI_API_V4_URL=gitlab.url + '/api/v4')
+        del variables['SSL_CERT_FILE']
+
+        code, output = self.run_job(variables)
+        self.assertIn('cannot read the commit, so its author is unknown: cannot connect: certificate check', output)
+
+        code, output = self.run_job(dict(variables, CI_SERVER_TLS_CA_FILE=str(authority)))
+        self.assertEqual(code, 0, output)
+        self.assertIn('Author: Jane Doe', self.sent_text())
 
     def test_names_the_failed_jobs_when_a_token_is_given(self):
         jobs = [{'name': 'unit', 'allow_failure': False}, {'name': 'flaky', 'allow_failure': True}]
@@ -347,8 +421,9 @@ class CommitAndJobsTest(JobTestCase):
         code, output = self.run_job(self.teams(NOTIFY_GITLAB_TOKEN='read-secret'))
 
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.http.requests[0]['query'], {'scope[]': ['failed'], 'per_page': ['100']})
-        self.assertEqual(self.http.requests[0]['headers']['private-token'], 'read-secret')
+        _, request = [request for request in self.http.requests if request['path'].startswith('/api/v4/')]
+        self.assertEqual(request['query'], {'scope[]': ['failed'], 'per_page': ['100']})
+        self.assertEqual(request['headers']['private-token'], 'read-secret')
         self.assertIn("Failed jobs: unit'", self.sent_text())
 
     def test_says_when_there_are_more_failed_jobs(self):
@@ -394,7 +469,7 @@ class FailureTest(JobTestCase):
 
         self.assertEqual(code, 1, output)
         self.assertIn('Teams message not sent: HTTP status 302', output)
-        self.assertEqual(self.http.paths(), ['/teams/hook-secret'])
+        self.assertEqual(self.sent_paths(), ['/teams/hook-secret'])
 
     def test_never_prints_a_bad_webhook_address(self):
         for url in (
