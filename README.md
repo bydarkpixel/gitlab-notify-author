@@ -14,7 +14,7 @@ Add this to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - remote: 'https://raw.githubusercontent.com/bydarkpixel/gitlab-notify-author/v0.1.0/templates/notify-author.yml'
+  - remote: 'https://raw.githubusercontent.com/bydarkpixel/gitlab-notify-author/v0.1.1/templates/notify-author.yml'
     inputs:
       allowed_domains: 'example.com'
 ```
@@ -22,7 +22,7 @@ include:
 You need GitLab 18.4 or newer, and a runner that can run Docker images. GitLab 17.0 to 18.3 works too, but there the job needs [`NOTIFY_GITLAB_TOKEN`](#reading-the-commit-and-the-names-of-the-failed-jobs), because `CI_JOB_TOKEN` could not read a commit yet. A tag can be moved. To accept only the exact file you have read, add [`integrity`](https://docs.gitlab.com/ci/yaml/#includeintegrity) (GitLab 17.9 or newer):
 
 ```sh
-curl -sL https://raw.githubusercontent.com/bydarkpixel/gitlab-notify-author/v0.1.0/templates/notify-author.yml | openssl dgst -sha256 -binary | base64
+curl -sL https://raw.githubusercontent.com/bydarkpixel/gitlab-notify-author/v0.1.1/templates/notify-author.yml | openssl dgst -sha256 -binary | base64
 ```
 
 and write the result as `integrity: 'sha256-...'` under `remote`.
@@ -137,6 +137,10 @@ ruff check . && ruff format --check .
 ```
 
 The tests run the job from the template against fake mail, Slack and Teams servers on your computer. They need the `openssl` command and a Python built with OpenSSL: the Python that comes with macOS ignores the test certificate.
+
+## Help
+
+Questions and bugs: [open an issue](https://github.com/bydarkpixel/gitlab-notify-author/issues). If you want somebody to set this up for you, write to [DarkPixel](https://dark-pixel.com).
 
 ## License
 
