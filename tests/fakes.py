@@ -177,12 +177,17 @@ class HttpHandler(BaseHTTPRequestHandler):
 
 
 class FakeHttp:
-    def __init__(self):
-        self.requests, self.routes, self.delay = [], {}, 0
+    def __init__(self, certificate=None, key=None):
+        self.requests, self.routes, self.delay, self.refuse_job_token = [], {}, 0, False
         server = ThreadingHTTPServer(('127.0.0.1', 0), HttpHandler)
         server.fake = self
+        server.handle_error = lambda *arguments: None
+        if certificate:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(str(certificate), str(key))
+            server.socket = context.wrap_socket(server.socket, server_side=True)
         self.server = serve(server)
-        self.url = 'http://127.0.0.1:' + str(server.server_address[1])
+        self.url = ('https' if certificate else 'http') + '://127.0.0.1:' + str(server.server_address[1])
 
     def route(self, path, body='', status=200, headers=None):
         self.routes[path] = (status, body, headers or {})

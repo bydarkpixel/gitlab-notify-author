@@ -82,7 +82,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(url, headers=None, body=None, require_https=True):
+def tls_context(authority_file=''):
+    """Trust the public authorities, SSL_CERT_FILE and the given file."""
+    context = ssl.create_default_context()
+    # SSL_CERT_FILE replaces the public authorities, which Slack and Teams need.
+    for path in (ssl.get_default_verify_paths().openssl_cafile, authority_file):
+        if path and os.path.isfile(path):
+            context.load_verify_locations(path)
+    return context
+
+
+def request(url, headers=None, body=None, require_https=True, authority_file=''):
     """Send GET, or POST with a JSON body. Return the response body and headers."""
     try:
         parts = urllib.parse.urlsplit(url)
@@ -94,7 +104,8 @@ def request(url, headers=None, body=None, require_https=True):
         if body is not None:
             headers['Content-Type'] = 'application/json; charset=utf-8'
             data = json.dumps(body).encode()
-        opener = urllib.request.build_opener(NoRedirect)
+        https = urllib.request.HTTPSHandler(context=tls_context(authority_file))
+        opener = urllib.request.build_opener(NoRedirect, https)
         with opener.open(urllib.request.Request(url, data, headers), timeout=TIMEOUT_SECONDS) as response:
             return response.read().decode('utf-8', 'replace'), response.headers
     except urllib.error.HTTPError as error:
@@ -119,7 +130,9 @@ def describe(error):
 
 def gitlab_get(environment, path, token_header, token):
     url = environment.get('CI_API_V4_URL', '') + '/projects/' + environment.get('CI_PROJECT_ID', '') + path
-    text, headers = request(url, {token_header: token}, require_https=False)
+    # The runner sets this file when GitLab has a certificate of a private authority.
+    authority_file = environment.get('CI_SERVER_TLS_CA_FILE', '')
+    text, headers = request(url, {token_header: token}, require_https=False, authority_file=authority_file)
     return json.loads(text), headers
 
 
@@ -220,7 +233,7 @@ def send_email(environment, message, recipient):
     email['Auto-Submitted'] = 'auto-generated'
     email.set_content('\n'.join(message_lines(message) + ['', message['url'], '']))
 
-    context = ssl.create_default_context()
+    context = tls_context()
     try:
         port = int(environment.get('NOTIFY_SMTP_PORT', '') or (465 if security == 'tls' else 587))
         if security == 'tls':
