@@ -1,0 +1,39 @@
+# Generated from src/ by build.py. Do not edit templates/notify-author.yml by hand.
+# Tells the author of the commit that the pipeline failed. https://github.com/bydarkpixel/gitlab-notify-author
+spec:
+  inputs:
+    allowed_domains:
+      type: string
+      default: ''
+      description: 'E-mail domains that may get a personal message, separated by commas. Empty: no personal messages.'
+    skip_if_author_triggered:
+      type: boolean
+      default: true
+      description: 'No e-mail when the author started the pipeline: GitLab already writes to that person.'
+    teams_mention:
+      type: boolean
+      default: false
+      description: 'Mention the author in the Teams card, using the commit address as the Teams sign-in name.'
+---
+
+notify-author:
+  stage: .post
+  image: python:3.14.11-alpine3.25
+  # "rules" and not only "when", so that the job is also part of merge request pipelines.
+  rules:
+    - when: on_failure
+  allow_failure: true
+  timeout: 5 minutes
+  inherit:
+    default: [tags]
+  dependencies: []
+  variables:
+    GIT_STRATEGY: none
+    NOTIFY_ALLOWED_DOMAINS: '$[[ inputs.allowed_domains ]]'
+  script:
+    - export NOTIFY_SKIP_IF_AUTHOR_TRIGGERED='$[[ inputs.skip_if_author_triggered ]]'
+    - export NOTIFY_TEAMS_MENTION='$[[ inputs.teams_mention ]]'
+    - |
+      python3 -I - <<'NOTIFY_AUTHOR'
+      # src/notify_author.py
+      NOTIFY_AUTHOR
