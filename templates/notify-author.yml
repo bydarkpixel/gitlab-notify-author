@@ -38,6 +38,8 @@ notify-author:
       """Tell the author of a commit that its pipeline failed: by e-mail, Slack or Microsoft Teams.
 
       The commit (author, title, branch name) is untrusted text: anyone can write anything into it.
+      GitLab Runner replaces "$NAME" in CI_COMMIT_TITLE, CI_COMMIT_AUTHOR and similar variables with the value
+      of the variable NAME, even a secret one. So never send the text of such a variable: ask the API of GitLab.
       Exit code 0: every message was sent, or was skipped on purpose. Exit code 1: something is wrong.
       """
 
@@ -173,31 +175,47 @@ notify-author:
           return json.loads(text), headers
 
 
+      def commit_sha(environment):
+          """Return the commit whose author we look for, or an empty string."""
+          sha = environment.get('CI_COMMIT_SHA', '')
+          source_sha = environment.get('CI_MERGE_REQUEST_SOURCE_BRANCH_SHA', '')
+          # CI_COMMIT_SHA is then a temporary merge commit made by GitLab: its author is not who we look for.
+          merged_result = environment.get('CI_MERGE_REQUEST_EVENT_TYPE', '') in ('merged_result', 'merge_train')
+          return source_sha if merged_result or source_sha else sha
+
+
       def read_commit(environment):
           """Return the facts about the commit and whether reading them worked."""
-          commit = {
-              'sha': environment.get('CI_COMMIT_SHA', ''),
-              'title': environment.get('CI_COMMIT_TITLE', ''),
-              'author': environment.get('CI_COMMIT_AUTHOR', ''),
-          }
-          source_sha = environment.get('CI_MERGE_REQUEST_SOURCE_BRANCH_SHA', '')
-          merged_result = environment.get('CI_MERGE_REQUEST_EVENT_TYPE', '') in ('merged_result', 'merge_train')
-          if not merged_result and source_sha in ('', commit['sha']):
-              return commit, True
+          sha = commit_sha(environment)
+          path = '/repository/commits/' + urllib.parse.quote(sha, safe='') + '?stats=false'
+          tokens = [('JOB-TOKEN', 'CI_JOB_TOKEN'), ('PRIVATE-TOKEN', 'NOTIFY_GITLAB_TOKEN')]
+          reason = 'the pipeline has no commit'
+          for header, variable in tokens:
+              token = environment.get(variable, '')
+              if not sha or not token:
+                  continue
+              try:
+                  found, _ = gitlab_get(environment, path, header, token)
+                  author = found['author_name'] + ' <' + found['author_email'] + '>'
+                  return {'sha': sha, 'title': found['title'], 'author': author}, True
+              except Exception as error:
+                  reason = str(error) if isinstance(error, Problem) else describe(error)
+          log('cannot read the commit, so its author is unknown: ' + reason)
+          log('GitLab before 18.4 needs NOTIFY_GITLAB_TOKEN for this, see the README')
+          return {'sha': sha, 'title': '', 'author': ''}, False
 
-          # CI_COMMIT_SHA is a temporary merge commit made by GitLab: its author is not who we look for.
-          unknown = {'sha': source_sha, 'title': environment.get('CI_MERGE_REQUEST_TITLE', ''), 'author': ''}
-          try:
-              if not source_sha:
-                  raise Problem('CI_MERGE_REQUEST_SOURCE_BRANCH_SHA is empty')
-              path = '/repository/commits/' + urllib.parse.quote(source_sha, safe='') + '?stats=false'
-              found, _ = gitlab_get(environment, path, 'JOB-TOKEN', environment.get('CI_JOB_TOKEN', ''))
-              author = found['author_name'] + ' <' + found['author_email'] + '>'
-              return {'sha': source_sha, 'title': found['title'], 'author': author}, True
-          except Exception as error:
-              reason = str(error) if isinstance(error, Problem) else describe(error)
-              log('cannot read the author of the merge request commit: ' + reason)
-              return unknown, False
+
+      def slugify(name):
+          """Make the same slug as GitLab does for CI_COMMIT_REF_SLUG."""
+          return re.sub('[^a-z0-9]', '-', name.lower())[:63].strip('-')
+
+
+      def branch_name(environment):
+          """The branch, or its slug when the runner could have put the value of a variable into the name."""
+          name = environment.get('CI_COMMIT_REF_NAME', '')
+          slug = environment.get('CI_COMMIT_REF_SLUG', '')
+          # The slug has no "$", so the runner cannot change it. It covers only the first 63 characters.
+          return name if len(name) <= 63 and slugify(name) == slug else slug
 
 
       def read_failed_jobs(environment):
@@ -221,10 +239,9 @@ notify-author:
 
       def build_message(environment, commit, failed_jobs):
           name, address = parse_author(commit['author'])
-          merge_request_branch = environment.get('CI_MERGE_REQUEST_SOURCE_BRANCH_NAME', '')
           return {
               'project': clean(environment.get('CI_PROJECT_PATH', '')),
-              'branch': clean(merge_request_branch or environment.get('CI_COMMIT_REF_NAME', '')),
+              'branch': clean(branch_name(environment)),
               'title': clean(commit['title']),
               'sha': clean(commit['sha'][:8]),
               'author_name': name,
@@ -239,10 +256,11 @@ notify-author:
           author = safe(message['author_name']) or 'unknown'
           if message['author_address']:
               author += ' (' + message['author_address'] + ')'
+          commit = safe(message['title']) + ' (' + message['sha'] + ')' if message['title'] else message['sha']
           lines = [
               'Project: ' + message['project'],
               'Branch: ' + safe(message['branch']),
-              'Commit: ' + safe(message['title']) + ' (' + message['sha'] + ')',
+              'Commit: ' + commit,
               'Author: ' + author,
           ]
           if message['failed_jobs']:

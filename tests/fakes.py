@@ -161,6 +161,8 @@ class HttpHandler(BaseHTTPRequestHandler):
             }
         )
         status, body, headers = fake.routes.get(parts.path, (404, {}, {}))
+        if fake.refuse_job_token and 'JOB-TOKEN' in self.headers:
+            status, body = 404, {}
         time.sleep(fake.delay)
         data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(status)
